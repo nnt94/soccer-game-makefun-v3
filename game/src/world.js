@@ -79,6 +79,13 @@ export function createWorld(random) {
   // when read through trailAt(). Nothing allocates while the match runs.
   const trail = [];
   for (let i = 0; i < BALL.trailLength; i += 1) trail.push({ x: CX, y: CY });
+  // The match log: preallocated slots for goals and saves, oldest first, so the
+  // full-time screen can retell the match. A slot records who did it, in which
+  // minute, wearing which number, and the score right after a goal.
+  const eventLog = [];
+  for (let i = 0; i < 16; i += 1) eventLog.push({ team: -1, minute: 0, scorer: 0, goal: false, you: 0, cpu: 0 });
+  // Goals per player, by index into players: the man-of-the-match race.
+  const goalsByPlayer = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   const state = {
     players,
     ball,
@@ -95,6 +102,10 @@ export function createWorld(random) {
     kickoffTeam: TEAM_YOU,
     difficulty: DEFAULT_DIFFICULTY,
     stats: { shotsYou: 0, shotsCpu: 0, possYou: 0, possCpu: 0, savesYou: 0, savesCpu: 0 },
+    eventLog,
+    eventCount: 0,
+    goalsByPlayer,
+    series: { you: 0, cpu: 0, match: 0 },
   };
 
   /** The CPU tuning for the current difficulty; Medium is the tuned v3 match. */
@@ -139,6 +150,8 @@ export function createWorld(random) {
       state.stats.possCpu = 0;
       state.stats.savesYou = 0;
       state.stats.savesCpu = 0;
+      state.eventCount = 0;
+      for (let i = 0; i < goalsByPlayer.length; i += 1) goalsByPlayer[i] = 0;
     }
     state.kickoffTeam = kickoffTeam;
     state.goalTimer = 0;
@@ -202,9 +215,33 @@ export function createWorld(random) {
     return Math.abs(keeper.y - ballY) < 30;
   }
 
+  /**
+   * Note one match event (a goal or a save) in the log. The minute counts from
+   * kick-off, so a goal at 112 seconds left is a first-minute goal. The log
+   * holds sixteen events; a wild match simply stops recording after that.
+   */
+  function logEvent(team, scorerNum, isGoal) {
+    if (state.eventCount >= eventLog.length) return;
+    const slot = eventLog[state.eventCount];
+    slot.team = team;
+    slot.minute = Math.floor((MATCH_SECONDS - state.clock) / 60) + 1;
+    slot.scorer = scorerNum;
+    slot.goal = isGoal;
+    slot.you = state.scoreYou;
+    slot.cpu = state.scoreCpu;
+    state.eventCount += 1;
+  }
+
   function doGoal(scoringTeam) {
     if (scoringTeam === TEAM_YOU) state.scoreYou += 1;
     else state.scoreCpu += 1;
+    // Credit the goal: the last touch when it belongs to the scoring team,
+    // otherwise the scoring team's first forward takes the scorer's shirt.
+    const scorer = ball.lastTouch && ball.lastTouch.team === scoringTeam
+      ? ball.lastTouch
+      : kickoffPlayer(scoringTeam);
+    goalsByPlayer[players.indexOf(scorer)] += 1;
+    logEvent(scoringTeam, scorer.num, true);
     state.goalText = scoringTeam === TEAM_YOU
       ? `GOAL! YOU score — ${state.scoreYou} – ${state.scoreCpu}`
       : `GOAL! CPU scores — ${state.scoreYou} – ${state.scoreCpu}`;
@@ -333,6 +370,7 @@ export function createWorld(random) {
         ball.vx = -Math.abs(ball.vx) * 0.45;
         ball.vy += (random() * 2 - 1) * KEEPER_ERROR * 8;
         state.stats.savesCpu += 1;
+        logEvent(TEAM_CPU, 1, false);
         return EVENT_SAVE;
       }
       return doGoal(TEAM_YOU);
@@ -344,6 +382,7 @@ export function createWorld(random) {
         ball.vx = Math.abs(ball.vx) * 0.45;
         ball.vy += (random() * 2 - 1) * KEEPER_ERROR * 8;
         state.stats.savesYou += 1;
+        logEvent(TEAM_YOU, 1, false);
         return EVENT_SAVE;
       }
       return doGoal(TEAM_CPU);
@@ -592,6 +631,51 @@ export function createWorld(random) {
     return events;
   }
 
+  /**
+   * The best-of-three series: first to two match wins takes it, three matches
+   * at most. `match` counts completed matches, so the next match to play is
+   * always match + 1. A draw moves the count on without moving the score.
+   */
+  function recordSeriesResult(you, cpu) {
+    if (you > cpu) state.series.you += 1;
+    else if (cpu > you) state.series.cpu += 1;
+    state.series.match += 1;
+  }
+
+  function resetSeries() {
+    state.series.you = 0;
+    state.series.cpu = 0;
+    state.series.match = 0;
+  }
+
+  function seriesDecided() {
+    return state.series.you >= 2 || state.series.cpu >= 2 || state.series.match >= 3;
+  }
+
+  /**
+   * Man of the match: three points a goal, one a save for a keeper, scanned in
+   * shirt order so a tie always names the same player. A quiet match with no
+   * goals and no saves returns null instead of crowning a false hero.
+   */
+  function manOfTheMatch() {
+    let bestIndex = -1;
+    let bestScore = 0;
+    for (let i = 0; i < players.length; i += 1) {
+      let score = goalsByPlayer[i] * 3;
+      if (players[i].role === 'GK') {
+        score += players[i].team === TEAM_YOU ? state.stats.savesYou : state.stats.savesCpu;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestIndex = i;
+      }
+    }
+    if (bestIndex < 0) return null;
+    const p = players[bestIndex];
+    const keeperSaves = p.role === 'GK' ? (p.team === TEAM_YOU ? state.stats.savesYou : state.stats.savesCpu) : 0;
+    return { num: p.num, team: p.team, goals: goalsByPlayer[bestIndex], saves: keeperSaves };
+  }
+
   reset(TEAM_YOU, true);
-  return { state, reset, step, setDifficulty };
+  return { state, reset, step, setDifficulty, recordSeriesResult, resetSeries, seriesDecided, manOfTheMatch };
 }

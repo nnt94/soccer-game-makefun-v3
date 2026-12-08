@@ -1,9 +1,9 @@
 // Keyboard and pointer input. Held keys give a steering direction; one-shot presses (shoot,
-// pass, start, pause, difficulty) are queued as bit flags and taken once by the loop, so a
+// pass, start, pause, difficulty, help) are queued as bit flags and taken once by the loop, so a
 // press between two frames is never lost and never counted twice. Space is both the shoot
 // button in play and the confirm button on the title / full-time screens — the loop decides
 // by screen, so a confirming press never also shoots. Keys 1, 2 and 3 pick the difficulty
-// on the title screen and are ignored everywhere else.
+// on the title screen and are ignored everywhere else; H opens the help panel there.
 
 export const ACTION_CONFIRM = 1;
 export const ACTION_SHOOT = 2;
@@ -11,6 +11,7 @@ export const ACTION_PAUSE = 4;
 export const ACTION_DIFF_EASY = 8;
 export const ACTION_DIFF_MEDIUM = 16;
 export const ACTION_DIFF_HARD = 32;
+export const ACTION_HELP = 64;
 
 const UP = new Set(['ArrowUp', 'KeyW']);
 const DOWN = new Set(['ArrowDown', 'KeyS']);
@@ -23,6 +24,7 @@ const DIFF = new Map([
   ['Digit2', ACTION_DIFF_MEDIUM],
   ['Digit3', ACTION_DIFF_HARD],
 ]);
+const HELP = new Set(['KeyH']);
 
 export function createInput(target) {
   let up = false;
@@ -45,6 +47,8 @@ export function createInput(target) {
       if (!event.repeat) actions |= ACTION_PAUSE;
     } else if (DIFF.has(event.code)) {
       if (!event.repeat) actions |= DIFF.get(event.code);
+    } else if (HELP.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_HELP;
     } else return;
     event.preventDefault();
   });

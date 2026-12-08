@@ -95,6 +95,9 @@ export function stageShot(name, world) {
     const you = world.state.scoreYou;
     const cpu = world.state.scoreCpu;
     const kind = you > cpu ? 'win' : you === cpu ? 'draw' : 'loss';
+    // The real game books the match on the series in endGame; the staged scene
+    // does the same, so the full-time panel tells the same story here.
+    world.recordSeriesResult(you, cpu);
     return { screen: SCREEN_OVER, best: `${kind} ${you}-${cpu}` };
   }
   // 'action': a mid-match frame.

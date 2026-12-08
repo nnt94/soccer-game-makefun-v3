@@ -12,7 +12,7 @@ import { BEST_KEY, STEP } from './config.js';
 import { createRandom } from './random.js';
 import { createAudio } from './audio.js';
 import { createWorld, EVENT_GOAL_CPU, EVENT_GOAL_YOU, EVENT_KICK, EVENT_OVER, EVENT_SAVE } from './world.js';
-import { ACTION_CONFIRM, ACTION_DIFF_EASY, ACTION_DIFF_HARD, ACTION_DIFF_MEDIUM, ACTION_PAUSE, ACTION_SHOOT, createInput } from './input.js';
+import { ACTION_CONFIRM, ACTION_DIFF_EASY, ACTION_DIFF_HARD, ACTION_DIFF_MEDIUM, ACTION_HELP, ACTION_PAUSE, ACTION_SHOOT, createInput } from './input.js';
 import { createRenderer, difficultyAt, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import { stageShot } from './shots.js';
 
@@ -31,8 +31,10 @@ const renderer = createRenderer(canvas);
 const audio = createAudio();
 
 let screen = SCREEN_TITLE;
+let helpOpen = false;
 window.__world = world;
 window.__getScreen = () => screen;
+window.__getHelp = () => helpOpen;
 
 function readBest() {
   try {
@@ -109,6 +111,8 @@ function runGame() {
   }
 
   function startGame() {
+    // A decided series makes room for a fresh one before the next kick-off.
+    if (world.seriesDecided()) world.resetSeries();
     world.reset(0, true);
     world.state.phase = 'play';
     accumulator = 0;
@@ -127,8 +131,16 @@ function runGame() {
       best = `${kind} ${you}-${cpu}`;
       saveBest(best);
     }
+    // The match goes on the series books before anyone hears about it.
+    world.recordSeriesResult(you, cpu);
+    const s = world.state.series;
+    const seriesText = s.you >= 2 || s.cpu >= 2
+      ? ` Series won by ${s.you > s.cpu ? 'YOU' : 'CPU'} ${s.you}-${s.cpu}.`
+      : s.match >= 3
+        ? ` Series drawn ${s.you}-${s.cpu}.`
+        : ` Series ${s.you}-${s.cpu}, match ${s.match + 1} of 3 next.`;
     audio.whistle(true);
-    announce(`Full time. You ${you}, CPU ${cpu}. Best ${describeBest(best) || 'none yet'}.`);
+    announce(`Full time. You ${you}, CPU ${cpu}. Best ${describeBest(best) || 'none yet'}.${seriesText}`);
   }
 
   /**
@@ -140,6 +152,19 @@ function runGame() {
    */
   function handleActions(actions, click) {
     if (screen === SCREEN_TITLE) {
+      if (actions & ACTION_HELP) {
+        helpOpen = !helpOpen;
+        announce(helpOpen ? 'Help open. Press H to close it.' : 'Help closed. Press Space or click to kick off.');
+        return;
+      }
+      if (helpOpen) {
+        // While the help panel is up, Space or a click only closes it — neither kicks off.
+        if (actions & ACTION_CONFIRM || click) {
+          helpOpen = false;
+          announce('Help closed. Press Space or click to kick off.');
+        }
+        return;
+      }
       const picked = diffFromActions(actions);
       if (picked) {
         world.setDifficulty(picked);
@@ -226,7 +251,7 @@ function runGame() {
       accumulator = 0;
     }
     const mouse = screen === SCREEN_PLAY ? renderer.toLogical(input.mouse().x, input.mouse().y) : null;
-    renderer.draw(world.state, screen, describeBest(best), mouse);
+    renderer.draw(world.state, screen, describeBest(best), mouse, helpOpen);
   }
 
   // Leaving the tab pauses a running game rather than letting the clock run unseen.

@@ -316,6 +316,11 @@ export function createRenderer(canvas) {
     text(`${state.scoreYou} – ${state.scoreCpu}`, cx, 36, 28, PALETTE.text, 'center');
     text('CPU', cx + 168, 36, 22, PALETTE.cpu, 'right');
     text(formatClock(state.clock), cx, 62, 19, PALETTE.text, 'center');
+    // The series score rides under the scoreboard once a match is on the books.
+    const s = state.series;
+    if (s.match > 0 || s.you > 0 || s.cpu > 0) {
+      text(`Series ${s.you} – ${s.cpu}`, cx, 92, 16, PALETTE.muted, 'center');
+    }
   }
 
   /** A gold flash over the whole field while a goal is celebrated, fading with the timer. */
@@ -390,6 +395,65 @@ export function createRenderer(canvas) {
       context.textBaseline = 'alphabetic';
     }
     text('Pick a difficulty, then press Space or click to kick off', FIELD.width / 2, y + height - 38, 23, PALETTE.gold, 'center');
+    // The series standing sits below the panel: the match about to start is
+    // always match + 1, since the counter only counts finished matches.
+    const s = state.series;
+    const decided = s.you >= 2 || s.cpu >= 2 || s.match >= 3;
+    const seriesText = decided
+      ? `Series won by ${s.you > s.cpu ? 'YOU' : 'CPU'} — ${s.you} – ${s.cpu}`
+      : `Series: YOU ${s.you} – ${s.cpu} CPU · Match ${s.match + 1} of 3`;
+    text(seriesText, FIELD.width / 2, y + height + 32, 20, PALETTE.muted, 'center');
+    text('Press H for help', FIELD.width / 2, y + height + 58, 18, PALETTE.muted, 'center');
+  }
+
+  /** The match log as short lines: the last four goals and saves, oldest first. */
+  function eventLines(state) {
+    const lines = [];
+    const start = Math.max(0, state.eventCount - 4);
+    for (let i = start; i < state.eventCount; i += 1) {
+      const g = state.eventLog[i];
+      const who = g.team === 0 ? 'YOU' : 'CPU';
+      if (g.goal) lines.push(`${g.minute}'  #${g.scorer} ${who} scores — ${g.you} – ${g.cpu}`);
+      else lines.push(`${g.minute}'  #${g.scorer} ${who} save`);
+    }
+    return lines;
+  }
+
+  /**
+   * Man of the match, from the same numbers the world keeps: three points a
+   * goal, one a save for a keeper, shirt order breaking ties so the same
+   * match always names the same player. A quiet match names nobody.
+   */
+  function motmLine(state) {
+    let best = null;
+    let bestScore = 0;
+    for (let i = 0; i < state.players.length; i += 1) {
+      const p = state.players[i];
+      let score = state.goalsByPlayer[i] * 3;
+      let saves = 0;
+      if (p.role === 'GK') {
+        saves = p.team === 0 ? state.stats.savesYou : state.stats.savesCpu;
+        score += saves;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = { num: p.num, team: p.team, goals: state.goalsByPlayer[i], saves };
+      }
+    }
+    if (!best) return 'Man of the match: no standout performance';
+    const who = best.team === 0 ? 'YOU' : 'CPU';
+    const parts = [];
+    if (best.goals > 0) parts.push(`${best.goals} goal${best.goals > 1 ? 's' : ''}`);
+    if (best.saves > 0) parts.push(`${best.saves} save${best.saves > 1 ? 's' : ''}`);
+    return `Man of the match: #${best.num} ${who} — ${parts.join(' and ')}`;
+  }
+
+  /** One line for the best-of-three series, as it stands after this match. */
+  function seriesLine(state) {
+    const s = state.series;
+    if (s.you >= 2 || s.cpu >= 2) return `Series won by ${s.you > s.cpu ? 'YOU' : 'CPU'} — ${s.you} – ${s.cpu}`;
+    if (s.match >= 3) return `Series drawn — ${s.you} – ${s.cpu}`;
+    return `Series: YOU ${s.you} – ${s.cpu} CPU · Match ${s.match} of 3 done`;
   }
 
   /** The full-time lines: score, shots, possession and saves, then the best result. */
@@ -407,7 +471,7 @@ export function createRenderer(canvas) {
   }
 
   /** Paint one frame: the ground, then the HUD or a panel for the screen the game is on. */
-  function draw(state, screen, best, mouse) {
+  function draw(state, screen, best, mouse, help) {
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.fillStyle = PALETTE.backdrop;
     context.fillRect(0, 0, canvas.width, canvas.height);
@@ -419,6 +483,19 @@ export function createRenderer(canvas) {
     drawBall(state);
     if (state.phase === 'goal') drawGoalFlash(state);
     if (screen === SCREEN_TITLE) {
+      if (help) {
+        drawPanel('HOW TO PLAY', [
+          'Move with WASD or the arrow keys — the ringed player is yours.',
+          'Space shoots: aim with the mouse first, then press Space.',
+          'Click anywhere to pass toward a teammate in that direction.',
+          'Stay close to the carrier to steal the ball back.',
+          'Keys 1, 2 and 3 pick Easy, Medium or Hard on this screen.',
+          'P or Escape pauses; H opens and closes this help.',
+          'Two minutes, most goals wins the match.',
+          'First to two match wins takes the best-of-three series.',
+        ], 'Press H to close this panel', PALETTE.gold);
+        return;
+      }
       drawTitle(state, best);
       return;
     }
@@ -445,12 +522,11 @@ export function createRenderer(canvas) {
       const cpu = state.scoreCpu;
       const verdict = you > cpu ? 'You win!' : you < cpu ? 'CPU wins.' : 'A draw.';
       const titleColor = you > cpu ? PALETTE.gold : PALETTE.text;
-      drawPanel(
-        `FULL TIME — ${verdict}`,
-        fullTimeLines(state, best),
-        'Press Space or click to play again',
-        titleColor,
-      );
+      const s = state.series;
+      const decided = s.you >= 2 || s.cpu >= 2 || s.match >= 3;
+      const prompt = decided ? 'Series decided — press Space or click for a new series' : 'Press Space or click to play again';
+      const lines = fullTimeLines(state, best).concat([motmLine(state), seriesLine(state)], eventLines(state));
+      drawPanel(`FULL TIME — ${verdict}`, lines, prompt, titleColor);
     }
   }
 
